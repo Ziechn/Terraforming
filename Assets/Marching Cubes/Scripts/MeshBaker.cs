@@ -5,9 +5,11 @@ using Unity.Jobs;
 
 public struct MeshBaker : IJob
 {
-	int meshID;
+	// Unity 6.x identifies objects by EntityId instead of an int instance ID.
+	// Get it with mesh.GetEntityId().
+	EntityId meshID;
 
-	public MeshBaker(int meshID)
+	public MeshBaker(EntityId meshID)
 	{
 		this.meshID = meshID;
 	}

@@ -26,6 +26,14 @@ public class FirstPersonController : MonoBehaviour
 	public Vector2 lookAngleMinMax = new Vector2(-75, 80);
 	public LayerMask terrainMask;
 
+	[Header("Input")]
+	[Tooltip("Read movement from game controllers as well as the keyboard. Off = keyboard only (WASD / arrow keys).")]
+	public bool useControllerInput = false;
+	[Tooltip("Controller stick values below this are ignored.")]
+	[Range(0, 0.9f)] public float controllerDeadZone = 0.2f;
+	[Tooltip("Show movement input values and connected controllers on screen.")]
+	public bool showInputDebug = false;
+
 	// System vars
 	public float groundedRaySizeFactor = 0.7f;
 	public float groundedRayLength = 0.1f;
@@ -52,8 +60,7 @@ public class FirstPersonController : MonoBehaviour
 			waterRadius = water.radius;
 		}
 
-		Cursor.lockState = CursorLockMode.Locked;
-		//Cursor.visible = false;
+		SetCursorLocked(true);
 		cameraTransform = Camera.main.transform;
 		rigidBody = GetComponent<Rigidbody>();
 		rigidBody.useGravity = false;
@@ -68,13 +75,12 @@ public class FirstPersonController : MonoBehaviour
 		{
 			debug_stopMovement = !debug_stopMovement;
 
-			Cursor.visible = debug_stopMovement;
-			Cursor.lockState = (debug_stopMovement) ? CursorLockMode.None : CursorLockMode.Locked;
+			SetCursorLocked(!debug_stopMovement);
 
 			if (debug_stopMovement)
 			{
 				desiredLocalVelocity = Vector3.zero;
-				rigidBody.velocity = Vector3.zero;
+				rigidBody.linearVelocity = Vector3.zero;
 			}
 
 			if (!Application.isEditor)
@@ -88,12 +94,24 @@ public class FirstPersonController : MonoBehaviour
 			Debug.Break();
 		}
 
+		// Click inside the game view to resume after pressing Escape
+		if (debug_stopMovement && Input.GetMouseButtonDown(0))
+		{
+			debug_stopMovement = false;
+			SetCursorLocked(true);
+		}
+
 		if (debug_stopMovement)
 		{
 			return;
 		}
 
-
+		// Keep the cursor locked while playing. In the editor a lock requested in Awake
+		// is ignored until the Game view has focus, so keep re-applying it.
+		if (Cursor.lockState != CursorLockMode.Locked)
+		{
+			SetCursorLocked(true);
+		}
 
 		underwater = (cameraTransform.position - Vector3.zero).magnitude < waterRadius + 0.25f;
 
@@ -104,8 +122,9 @@ public class FirstPersonController : MonoBehaviour
 		cameraTransform.localEulerAngles = Vector3.left * verticalLookRotation;
 
 		// Calculate movement:
-		float inputX = Input.GetAxisRaw("Horizontal");
-		float inputY = Input.GetAxisRaw("Vertical");
+		Vector2 moveInput = ReadMoveInput();
+		float inputX = moveInput.x;
+		float inputY = moveInput.y;
 
 		if (underwater)
 		{
@@ -136,7 +155,8 @@ public class FirstPersonController : MonoBehaviour
 		}
 
 
-		Vector3 moveDir = new Vector3(inputX, 0, inputY).normalized;
+		// Clamp rather than normalize, so a partly pushed stick gives partial speed
+		Vector3 moveDir = Vector3.ClampMagnitude(new Vector3(inputX, 0, inputY), 1);
 		Vector3 targetMoveVelocity = moveDir * desiredMoveSpeed;
 		desiredLocalVelocity = Vector3.SmoothDamp(desiredLocalVelocity, targetMoveVelocity, ref smoothMoveVelocity, .15f);
 
@@ -167,6 +187,63 @@ public class FirstPersonController : MonoBehaviour
 
 	}
 
+	Vector2 ReadMoveInput()
+	{
+		// Keyboard
+		float x = 0, y = 0;
+		if (Input.GetKey(KeyCode.D) || Input.GetKey(KeyCode.RightArrow)) x += 1;
+		if (Input.GetKey(KeyCode.A) || Input.GetKey(KeyCode.LeftArrow)) x -= 1;
+		if (Input.GetKey(KeyCode.W) || Input.GetKey(KeyCode.UpArrow)) y += 1;
+		if (Input.GetKey(KeyCode.S) || Input.GetKey(KeyCode.DownArrow)) y -= 1;
+		Vector2 input = new Vector2(x, y);
+
+		// Controller (optional), with a radial dead zone
+		if (useControllerInput && input == Vector2.zero)
+		{
+			Vector2 stick = new Vector2(Input.GetAxisRaw("Horizontal"), Input.GetAxisRaw("Vertical"));
+			float mag = stick.magnitude;
+			if (mag > controllerDeadZone)
+			{
+				float scaled = Mathf.InverseLerp(controllerDeadZone, 1, Mathf.Min(mag, 1));
+				input = stick / mag * scaled;
+			}
+		}
+		return input;
+	}
+
+	void SetCursorLocked(bool locked)
+	{
+		Cursor.lockState = locked ? CursorLockMode.Locked : CursorLockMode.None;
+		Cursor.visible = !locked;
+	}
+
+	void OnApplicationFocus(bool hasFocus)
+	{
+		// Unity releases the cursor when the window loses focus; re-lock when it comes back
+		if (hasFocus && !debug_stopMovement)
+		{
+			SetCursorLocked(true);
+		}
+	}
+
+	void OnGUI()
+	{
+		if (!showInputDebug)
+		{
+			return;
+		}
+		float rawX = Input.GetAxisRaw("Horizontal");
+		float rawY = Input.GetAxisRaw("Vertical");
+		string text = $"Horizontal (raw): {rawX:F3}\nVertical (raw): {rawY:F3}\nMove input used: {ReadMoveInput()}\nControllers:";
+		string[] names = Input.GetJoystickNames();
+		for (int i = 0; i < names.Length; i++)
+		{
+			string deviceName = string.IsNullOrEmpty(names[i]) ? "(disconnected)" : names[i];
+			text += $"\n  {i + 1}: {deviceName}";
+		}
+		GUI.Label(new Rect(10, 10, 600, 300), text);
+	}
+
 	void FixedUpdate()
 	{
 		if (debug_stopMovement)
@@ -181,7 +258,7 @@ public class FirstPersonController : MonoBehaviour
 		Vector3 localUp = MathUtility.LocalToWorldVector(rigidBody.rotation, Vector3.up);
 		rigidBody.rotation = Quaternion.FromToRotation(localUp, gravityUp) * rigidBody.rotation;
 
-		rigidBody.velocity = (underwater) ? CalculateNewVelocitySwim(localUp) : CalculateNewVelocity(localUp);
+		rigidBody.linearVelocity = (underwater) ? CalculateNewVelocitySwim(localUp) : CalculateNewVelocity(localUp);
 
 
 	}
@@ -235,7 +312,7 @@ public class FirstPersonController : MonoBehaviour
 	Vector3 CalculateNewVelocitySwim(Vector3 localUp)
 	{
 		float deltaTime = Time.fixedDeltaTime;
-		Vector3 currentVelocity = rigidBody.velocity;
+		Vector3 currentVelocity = rigidBody.linearVelocity;
 
 
 		Vector3 newVelocity = currentVelocity + localUp * (buoyancy - gravity) * deltaTime;
@@ -266,7 +343,7 @@ public class FirstPersonController : MonoBehaviour
 	{
 		// Apply movement and gravity to rigidbody
 		float deltaTime = Time.fixedDeltaTime;
-		Vector3 currentLocalVelocity = MathUtility.WorldToLocalVector(rigidBody.rotation, rigidBody.velocity);
+		Vector3 currentLocalVelocity = MathUtility.WorldToLocalVector(rigidBody.rotation, rigidBody.linearVelocity);
 
 		float localYVelocity = currentLocalVelocity.y + (-gravity) * deltaTime;
 
@@ -323,4 +400,4 @@ public class FirstPersonController : MonoBehaviour
 
 		}
 	}
-}
+}
